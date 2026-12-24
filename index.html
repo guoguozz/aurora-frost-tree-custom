@@ -681,7 +681,7 @@
             },
             maxPixelRatio: IS_MOBILE ? 1.75 : 2.0,
             maxPhotoDimension: 1024,
-            photo: { maxSide: 1.3, presetPersonMaxSide: 2.15, framePadding: 0.18, minAspect: 0.45, maxAspect: 2.2, focusDistance: 12, focusScale: 3.9 },
+            photo: { maxSide: 2.2, presetPersonMaxSide: 3.4, framePadding: 0.22, minAspect: 0.45, maxAspect: 2.2, focusDistance: 12, focusScale: 3.9 },
             customMedia: {
                 personPhotos: [
                     './assets/person-1.jpg',
@@ -2143,7 +2143,7 @@
             const list = CONFIG.customMedia.personPhotos;
             if (!list.length) { createDefaultPhotos(); return; }
             const loader = new THREE.TextureLoader();
-            const levels = [0.22, 0.36, 0.50, 0.64, 0.78];
+            const levels = [0.18, 0.34, 0.50, 0.66, 0.80];
             const h = CONFIG.particles.treeHeight;
             const halfH = h / 2;
 
@@ -2156,7 +2156,7 @@
                         const t = levels[i % levels.length];
                         const y = t * h - halfH;
                         const angle = i * 2.45 + 0.35; // 黄金 Dispersion 角，360° 旋转每面都有 2~3 张清晰可见
-                        const r = CONFIG.particles.treeRadius * (1.0 - t) * 1.12 + 1.25;
+                        const r = CONFIG.particles.treeRadius * (1.0 - t) * 1.14 + 1.85;
                         const customTreePos = new THREE.Vector3(Math.cos(angle) * r, y, Math.sin(angle) * r);
                         addPhotoToScene(tex, false, {
                             isPresetPerson: true,
@@ -3121,7 +3121,7 @@
                     mesh.rotation.y += (entry.outwardRotY - mesh.rotation.y) * dampAlpha(2.8, dt);
                 }
                 const fitFocusScale = computeFitFocusScale(entry.outerH, entry.outerW, effFocusDist);
-                const s = mode === 'SCATTER' ? entry.baseScale * 1.85
+                const s = mode === 'SCATTER' ? entry.baseScale * (entry.isPresetPerson ? 1.35 : 1.85)
                     : mode === 'FOCUS' ? (isFocused ? fitFocusScale : entry.baseScale * 0.65)
                     : (STATE.catFocusIndex >= 0 ? entry.baseScale * 0.72 : entry.baseScale);
                 _targetScale.setScalar(s);
