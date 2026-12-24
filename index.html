@@ -505,7 +505,7 @@
                 <button class="ctrl-btn" id="btn-gesture">手势</button>
             </div>
             <div class="hint-text" id="hint-text">
-                点夜空放烟花 · 点礼盒拆祝福 · 点照片聚焦 · W 许愿 · C 巡游 · S 飘雪 · M 音乐 · H 隐藏
+                点夜空飘猫猫与烟花 · 点树上人物照或夜空猫猫均可放大 · 点礼盒拆祝福 · H 隐藏
             </div>
         </div>
     </div>
@@ -681,7 +681,23 @@
             },
             maxPixelRatio: IS_MOBILE ? 1.75 : 2.0,
             maxPhotoDimension: 1024,
-            photo: { maxSide: 1.3, framePadding: 0.18, minAspect: 0.45, maxAspect: 2.2, focusDistance: 12, focusScale: 3.9 },
+            photo: { maxSide: 1.3, presetPersonMaxSide: 2.15, framePadding: 0.18, minAspect: 0.45, maxAspect: 2.2, focusDistance: 12, focusScale: 3.9 },
+            customMedia: {
+                personPhotos: [
+                    './assets/person-1.jpg',
+                    './assets/person-2.jpg',
+                    './assets/person-3.jpg',
+                    './assets/person-4.jpg',
+                    './assets/person-5.jpg'
+                ],
+                catPhotos: [
+                    './assets/cat-1.jpg',
+                    './assets/cat-2.jpg',
+                    './assets/cat-3.jpg',
+                    './assets/cat-4.jpg',
+                    './assets/cat-5.jpg'
+                ]
+            },
             bloom: { threshold: 0.72, strength: 0.52, radius: 0.55 },
             camera: { fov: 42, z: 50, y: 2, minDistance: 18, maxDistance: 85, maxPolarAngle: Math.PI * 0.85 },
             gesture: {
@@ -714,6 +730,7 @@
         const STATE = {
             mode: 'TREE', snowEnabled: true, focusIndex: 0, focusTarget: null,
             hasUserPhotos: false, controlsVisible: true,
+            catsFloating: false, catFocusIndex: -1,
             morphFactor: 0, snowOpacity: 1, snowScatter: 0, haloOpacity: 1,
             blizzardTarget: 0, blizzardValue: 0, blizzardTimer: null,
             introStarted: false, introTime: 0, introDone: false, introDuration: 3.4,
@@ -877,10 +894,10 @@
 
         // 运行时对象（在 loadThreeDeps 完成后赋值）
         let scene, camera, renderer, composer, controls, clock, raycaster, pointerNDC;
-        let mainGroup, starGroup, starGlowSprite, photoMeshGroup, giftBoxGroup;
+        let mainGroup, starGroup, starGlowSprite, photoMeshGroup, giftBoxGroup, catSkyGroup;
         let backdropMaterial, groundHaloMaterial, sandMaterial, garlandMaterial, dustMaterial, snowMaterial;
         let defaultCardCanvas, defaultCardTexture;
-        let _dummy, _targetPos, _camDir, _focusLocalPos, _invMainMatrix, _targetScale, _starTargetPos, _starTargetScale;
+        let _dummy, _targetPos, _camDir, _focusLocalPos, _catFocusWorldPos, _invMainMatrix, _targetScale, _starTargetPos, _starTargetScale;
         let _rayOrigin, _spawnPos;
 
         const pointerDownPos = { x: 0, y: 0, active: false };
@@ -888,7 +905,7 @@
         let lastShakeTime = 0, lastAccel = { x: 0, y: 0, z: 0, ready: false };
 
         const instancedMeshes = {}, ornamentalParticles = [], photos = [], giftBoxes = [];
-        const meteors = [], fireworks = [], activeWishStars = [];
+        const meteors = [], fireworks = [], activeWishStars = [], catFrames = [];
         let fireworkCursor = 0;
 
         let handLandmarker = null, webcamStream = null, video = null, webcamCanvas = null, webcamCtx = null;
@@ -1061,7 +1078,7 @@
             }
             const hintEl = document.getElementById('hint-text');
             if (hintEl && IS_MOBILE) {
-                hintEl.textContent = '点夜空烟花 · 点礼盒拆祝福 · 摇一摇下大雪 · 双击空白隐藏';
+                hintEl.textContent = '点夜空飘猫猫 · 点人物照/猫猫放大 · 点礼盒拆祝福 · 双击空白隐藏';
             }
             if (IS_WECHAT) document.getElementById('wechat-tip')?.classList.add('visible');
 
@@ -1079,6 +1096,7 @@
             // 依赖就绪后再实例化所有 Three.js 模块级对象
             photoMeshGroup = new THREE.Group();
             giftBoxGroup = new THREE.Group();
+            catSkyGroup = new THREE.Group();
             clock = new THREE.Clock();
             raycaster = new THREE.Raycaster();
             pointerNDC = new THREE.Vector2();
@@ -1086,6 +1104,7 @@
             _targetPos = new THREE.Vector3();
             _camDir = new THREE.Vector3();
             _focusLocalPos = new THREE.Vector3();
+            _catFocusWorldPos = new THREE.Vector3();
             _invMainMatrix = new THREE.Matrix4();
             _targetScale = new THREE.Vector3();
             _starTargetPos = new THREE.Vector3();
@@ -1108,7 +1127,8 @@
                 createGiftBoxes();
                 createFireworkPool();
                 createSnowSystem();
-                createDefaultPhotos();
+                createPresetPersonPhotos();
+                createCatSkySystem();
                 setupPostProcessing();
                 setupEvents();
 
@@ -1181,6 +1201,7 @@
             mainGroup = new THREE.Group();
             scene.add(mainGroup);
             mainGroup.add(photoMeshGroup);
+            scene.add(catSkyGroup);
         }
 
         function setupEnvironment() {
@@ -2109,27 +2130,294 @@
             addPhotoToScene(defaultCardTexture, true);
         }
 
-        function addPhotoToScene(texture, isDefault = false) {
+        // 计算双面高定相框在任意视口与距离下正对镜头放大时的精准缩放（占视口高度约 60%）
+        function computeFitFocusScale(frameOuterH, frameOuterW, focusDist) {
+            const vFov = THREE.MathUtils.degToRad(camera.fov);
+            const visH = 2 * Math.tan(vFov / 2) * focusDist;
+            const visW = visH * camera.aspect;
+            return Math.min((visH * 0.60) / Math.max(frameOuterH, 0.2), (visW * 0.78) / Math.max(frameOuterW, 0.2));
+        }
+
+        // 黄金分布外缘挂 5 张人物照片（双面贴图 + 外向朝向 + 随树公转）
+        function createPresetPersonPhotos() {
+            const list = CONFIG.customMedia.personPhotos;
+            if (!list.length) { createDefaultPhotos(); return; }
+            const loader = new THREE.TextureLoader();
+            const levels = [0.22, 0.36, 0.50, 0.64, 0.78];
+            const h = CONFIG.particles.treeHeight;
+            const halfH = h / 2;
+
+            list.forEach((src, i) => {
+                loader.load(
+                    src,
+                    (tex) => {
+                        tex.colorSpace = THREE.SRGBColorSpace;
+                        tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+                        const t = levels[i % levels.length];
+                        const y = t * h - halfH;
+                        const angle = i * 2.45 + 0.35; // 黄金 Dispersion 角，360° 旋转每面都有 2~3 张清晰可见
+                        const r = CONFIG.particles.treeRadius * (1.0 - t) * 1.12 + 1.25;
+                        const customTreePos = new THREE.Vector3(Math.cos(angle) * r, y, Math.sin(angle) * r);
+                        addPhotoToScene(tex, false, {
+                            isPresetPerson: true,
+                            orderIndex: i,
+                            customTreePos,
+                            maxSide: CONFIG.photo.presetPersonMaxSide,
+                            baseScale: 1.02,
+                            doubleSided: true
+                        });
+                    },
+                    undefined,
+                    () => console.warn('人物照片加载失败:', src)
+                );
+            });
+        }
+
+        // 夜空飘浮猫猫照片系统（独立挂载在 scene 下，不随树旋转）
+        function createCatSkySystem() {
+            const srcs = CONFIG.customMedia.catPhotos;
+            if (!srcs.length) return;
+            const loader = new THREE.TextureLoader();
+            const instanceCount = IS_MOBILE ? 8 : 10;
+            const framePalettes = [
+                { frame: 0xf4f8ff, rim: 0x9cd8ff }, // 拍立得冰蓝银框
+                { frame: 0xfff5f0, rim: 0xf0b29e }  // 拍立得柔粉玫瑰金框
+            ];
+
+            srcs.forEach((src, catPhotoIdx) => {
+                loader.load(
+                    src,
+                    (tex) => {
+                        tex.colorSpace = THREE.SRGBColorSpace;
+                        tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+                        const img = tex.image;
+                        const rawAspect = (img && img.width && img.height) ? img.width / img.height : 0.75;
+                        const aspect = THREE.MathUtils.clamp(rawAspect, 0.5, 1.8);
+                        const maxSide = 2.65;
+                        const photoW = aspect >= 1 ? maxSide : maxSide * aspect;
+                        const photoH = aspect >= 1 ? maxSide / aspect : maxSide;
+
+                        const padSide = 0.14;
+                        const padTop = 0.14;
+                        const padBot = 0.34; // 拍立得底部留白质感
+                        const outerW = photoW + padSide * 2;
+                        const outerH = photoH + padTop + padBot;
+                        const photoOffsetY = (padBot - padTop) / 2;
+
+                        // 为每张猫猫图创建 2 枚（移动端 1~2 枚）错落飘浮实例，复用同一份 texture 省显存
+                        const copies = [];
+                        for (let slot = catPhotoIdx; slot < instanceCount; slot += srcs.length) {
+                            copies.push(slot);
+                        }
+
+                        copies.forEach((slot) => {
+                            const pal = framePalettes[slot % framePalettes.length];
+                            const group = new THREE.Group();
+
+                            const cardMat = new THREE.MeshStandardMaterial({
+                                color: pal.frame, metalness: 0.12, roughness: 0.55,
+                                emissive: 0x101828, emissiveIntensity: 0.18
+                            });
+                            const rimMat = new THREE.MeshStandardMaterial({
+                                color: pal.rim, metalness: 0.85, roughness: 0.18,
+                                emissive: pal.rim, emissiveIntensity: 0.14
+                            });
+
+                            const card = new THREE.Mesh(new THREE.BoxGeometry(outerW, outerH, 0.06), cardMat);
+                            group.add(card);
+                            const rim = new THREE.Mesh(new THREE.BoxGeometry(outerW + 0.06, outerH + 0.06, 0.03), rimMat);
+                            group.add(rim);
+
+                            const photoMat = new THREE.MeshBasicMaterial({ map: tex, color: 0xebebeb });
+                            const front = new THREE.Mesh(new THREE.PlaneGeometry(photoW, photoH), photoMat);
+                            front.position.set(0, photoOffsetY, 0.036);
+                            group.add(front);
+
+                            const back = new THREE.Mesh(new THREE.PlaneGeometry(photoW, photoH), photoMat);
+                            back.position.set(0, photoOffsetY, -0.036);
+                            back.rotation.y = Math.PI;
+                            group.add(back);
+
+                            // 左右安全走廊分布（避开圣诞树正中区域，清晰又好点）
+                            const side = (slot % 2 === 0) ? -1 : 1;
+                            const isNarrow = window.innerWidth / Math.max(window.innerHeight, 1) < 0.85;
+                            const absX = isNarrow ? (6.4 + Math.random() * 6.8) : (10.2 + Math.random() * 13.5);
+                            const startX = side * absX;
+                            const startY = 18 + Math.random() * 18;
+                            const startZ = -12 + Math.random() * 20;
+
+                            group.position.set(startX, startY, startZ);
+                            group.scale.setScalar(0.001);
+                            group.visible = false;
+
+                            const instIdx = catFrames.length;
+                            group.traverse((c) => {
+                                if (c.isMesh) {
+                                    c.userData.catInstanceIndex = instIdx;
+                                    c.userData.catPhotoIndex = catPhotoIdx;
+                                }
+                            });
+
+                            catSkyGroup.add(group);
+                            catFrames.push({
+                                mesh: group,
+                                catPhotoIndex: catPhotoIdx,
+                                outerW,
+                                outerH,
+                                side,
+                                baseX: startX,
+                                y: startY,
+                                z: startZ,
+                                speed: 1.05 + Math.random() * 0.95,
+                                swayAmp: 1.0 + Math.random() * 1.4,
+                                swayFreq: 0.45 + Math.random() * 0.45,
+                                phase: Math.random() * Math.PI * 2,
+                                baseScale: 0.92 + Math.random() * 0.22,
+                                curScale: 0.001,
+                                tiltAmp: 0.08 + Math.random() * 0.08,
+                                pos: new THREE.Vector3(startX, startY, startZ)
+                            });
+                        });
+                    },
+                    undefined,
+                    () => console.warn('猫猫照片加载失败:', src)
+                );
+            });
+        }
+
+        function resetCatToTop(cf, stagger = false) {
+            const isNarrow = camera && camera.aspect < 0.85;
+            const absX = isNarrow ? (6.4 + Math.random() * 6.8) : (10.2 + Math.random() * 13.5);
+            cf.baseX = cf.side * absX;
+            cf.y = stagger ? (-6 + Math.random() * 34) : (23 + Math.random() * 9);
+            cf.z = -12 + Math.random() * 20;
+            cf.pos.set(cf.baseX, cf.y, cf.z);
+        }
+
+        function summonCats(nearWorldPos = null) {
+            if (!catFrames.length) return;
+            if (!STATE.catsFloating) {
+                STATE.catsFloating = true;
+                catFrames.forEach((cf) => {
+                    resetCatToTop(cf, true);
+                    cf.mesh.visible = true;
+                    cf.mesh.position.copy(cf.pos);
+                });
+                showToast('✦ 夜空飘起软萌猫猫啦，点击任意猫猫可放大 ✦', 3400);
+                return;
+            }
+            if (nearWorldPos) {
+                // 再次点夜空：温柔引导一枚距离较远的猫猫飘到点击区域附近
+                let picked = null, maxDist = -1;
+                catFrames.forEach((cf, idx) => {
+                    if (idx === STATE.catFocusIndex) return;
+                    const d = cf.pos.distanceTo(nearWorldPos);
+                    if (d > maxDist) { maxDist = d; picked = cf; }
+                });
+                if (picked) {
+                    const side = nearWorldPos.x >= 0 ? 1 : -1;
+                    const clampAbs = THREE.MathUtils.clamp(Math.abs(nearWorldPos.x), camera.aspect < 0.85 ? 6.2 : 9.8, 22);
+                    picked.side = side;
+                    picked.baseX = side * clampAbs;
+                    picked.y = THREE.MathUtils.clamp(nearWorldPos.y + 4, -4, 24);
+                    picked.z = THREE.MathUtils.clamp(nearWorldPos.z, -12, 10);
+                    picked.pos.set(picked.baseX, picked.y, picked.z);
+                }
+            }
+        }
+
+        function setCatFocus(instIndex) {
+            if (instIndex < 0 || !catFrames[instIndex]) {
+                STATE.catFocusIndex = -1;
+                updateUI();
+                return;
+            }
+            closeGiftCard();
+            if (STATE.mode === 'FOCUS') setMode('TREE');
+            STATE.catFocusIndex = instIndex;
+            catFrames[instIndex].mesh.visible = true;
+            updateUI();
+        }
+
+        function cycleCatPhoto(delta) {
+            const total = CONFIG.customMedia.catPhotos.length;
+            if (!total || !catFrames.length) return;
+            const curPhotoIdx = STATE.catFocusIndex >= 0 && catFrames[STATE.catFocusIndex]
+                ? catFrames[STATE.catFocusIndex].catPhotoIndex
+                : 0;
+            const nextPhotoIdx = (curPhotoIdx + delta + total) % total;
+            const foundIdx = catFrames.findIndex((cf) => cf.catPhotoIndex === nextPhotoIdx);
+            if (foundIdx !== -1) setCatFocus(foundIdx);
+        }
+
+        function addPhotoToScene(texture, isDefault = false, opts = {}) {
             const img = texture.image;
             const rawAspect = (img && img.width && img.height) ? img.width / img.height : 1;
             const aspect = THREE.MathUtils.clamp(rawAspect, CONFIG.photo.minAspect, CONFIG.photo.maxAspect);
-            const photoW = aspect >= 1 ? CONFIG.photo.maxSide : CONFIG.photo.maxSide * aspect;
-            const photoH = aspect >= 1 ? CONFIG.photo.maxSide / aspect : CONFIG.photo.maxSide;
+            const maxSide = opts.maxSide || CONFIG.photo.maxSide;
+            const photoW = aspect >= 1 ? maxSide : maxSide * aspect;
+            const photoH = aspect >= 1 ? maxSide / aspect : maxSide;
+            const outerW = photoW + CONFIG.photo.framePadding;
+            const outerH = photoH + CONFIG.photo.framePadding;
+
             const frame = new THREE.Mesh(
-                new THREE.BoxGeometry(photoW + CONFIG.photo.framePadding, photoH + CONFIG.photo.framePadding, 0.05),
+                new THREE.BoxGeometry(outerW, outerH, 0.055),
                 new THREE.MeshStandardMaterial({ color: CONFIG.colors.champagneGold, metalness: 0.96, roughness: 0.14, envMapIntensity: 1.8 })
             );
-            const plane = new THREE.Mesh(new THREE.PlaneGeometry(photoW, photoH), new THREE.MeshBasicMaterial({ map: texture, color: 0xe6e6e6 }));
-            plane.position.z = 0.032;
-            const group = new THREE.Group(); group.add(frame); group.add(plane);
-            const baseScale = 0.85; group.scale.setScalar(baseScale);
-            const { posTree, posScatter } = generateTreeAndScatterPos(1.18, false);
+            const photoMat = new THREE.MeshBasicMaterial({ map: texture, color: 0xebebeb });
+            const plane = new THREE.Mesh(new THREE.PlaneGeometry(photoW, photoH), photoMat);
+            plane.position.z = 0.036;
+            const group = new THREE.Group();
+            group.add(frame);
+            group.add(plane);
+            if (opts.doubleSided) {
+                const backPlane = new THREE.Mesh(new THREE.PlaneGeometry(photoW, photoH), photoMat);
+                backPlane.position.z = -0.036;
+                backPlane.rotation.y = Math.PI;
+                group.add(backPlane);
+            }
+
+            const baseScale = opts.baseScale || 0.85;
+            group.scale.setScalar(baseScale);
+            const generated = generateTreeAndScatterPos(1.18, false);
+            const posTree = opts.customTreePos || generated.posTree;
+            const posScatter = generated.posScatter;
             group.position.copy(posTree);
+
+            const outwardRotY = Math.atan2(posTree.x, posTree.z);
+            group.rotation.y = outwardRotY;
+
             const idx = photos.length;
-            group.userData.photoIndex = frame.userData.photoIndex = plane.userData.photoIndex = idx;
+            group.traverse((c) => { if (c.isMesh) c.userData.photoIndex = idx; });
+            group.userData.photoIndex = idx;
+
             photoMeshGroup.add(group);
-            photos.push({ mesh: group, isDefault, posTree, posScatter, baseScale, spinSpeed: new THREE.Vector3((Math.random()-0.5)*0.25, (Math.random()-0.5)*0.25, (Math.random()-0.5)*0.18) });
-            if (!isDefault && !STATE.hasUserPhotos) { STATE.hasUserPhotos = true; STATE.focusIndex = idx; }
+            photos.push({
+                mesh: group,
+                isDefault,
+                isPresetPerson: !!opts.isPresetPerson,
+                orderIndex: typeof opts.orderIndex === 'number' ? opts.orderIndex : 100 + idx,
+                outerW, outerH,
+                posTree, posScatter,
+                outwardRotY,
+                swayPhase: Math.random() * Math.PI * 2,
+                baseScale,
+                spinSpeed: new THREE.Vector3((Math.random()-0.5)*0.25, (Math.random()-0.5)*0.25, (Math.random()-0.5)*0.18)
+            });
+
+            // 保持树挂人物照顺序规整（按 1~5 编号轮播）
+            if (opts.isPresetPerson) {
+                photos.sort((a, b) => a.orderIndex - b.orderIndex);
+                photos.forEach((p, newIdx) => {
+                    p.mesh.userData.photoIndex = newIdx;
+                    p.mesh.traverse((c) => { if (c.isMesh) c.userData.photoIndex = newIdx; });
+                });
+            }
+
+            if (!isDefault && !opts.isPresetPerson && !STATE.hasUserPhotos) {
+                STATE.hasUserPhotos = true;
+                STATE.focusIndex = idx;
+            }
             updateUI();
         }
 
@@ -2371,6 +2659,7 @@
             STATE.mode = mode;
             if (mode !== 'TREE' && STATE.tourEnabled) STATE.tourEnabled = false;
             if (mode === 'FOCUS') {
+                STATE.catFocusIndex = -1; // 聚焦人物照时释放猫猫放大
                 if (!photos.length) { STATE.mode = 'TREE'; STATE.focusTarget = null; }
                 else {
                     if (explicitPhotoIndex !== null && photos[explicitPhotoIndex]) STATE.focusIndex = explicitPhotoIndex;
@@ -2388,17 +2677,27 @@
 
         function toggleSnow() { STATE.snowEnabled = !STATE.snowEnabled; updateUI(); showToast(STATE.snowEnabled ? '飘雪已开启' : '飘雪已关闭'); }
         function toggleControls() { STATE.controlsVisible = !STATE.controlsVisible; document.getElementById('controls-wrapper')?.classList.toggle('ui-hidden', !STATE.controlsVisible); }
-        function cyclePhoto(delta) { if (!photos.length) return; STATE.focusIndex = (STATE.focusIndex + delta + photos.length) % photos.length; setMode('FOCUS', STATE.focusIndex); }
+        function cyclePhoto(delta) {
+            if (STATE.catFocusIndex >= 0) { cycleCatPhoto(delta); return; }
+            if (!photos.length) return;
+            STATE.focusIndex = (STATE.focusIndex + delta + photos.length) % photos.length;
+            setMode('FOCUS', STATE.focusIndex);
+        }
 
         function updateUI() {
-            document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === STATE.mode));
+            document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === STATE.mode && STATE.catFocusIndex < 0));
             document.getElementById('btn-snow')?.classList.toggle('snow-active', STATE.snowEnabled);
             document.getElementById('btn-music')?.classList.toggle('music-active', STATE.musicPlaying);
             document.getElementById('btn-tour')?.classList.toggle('tour-active', STATE.tourEnabled);
             const nav = document.getElementById('photo-nav'), counter = document.getElementById('photo-counter');
             if (nav && counter) {
-                nav.classList.toggle('visible', STATE.mode === 'FOCUS' && photos.length > 0);
-                counter.textContent = `${Math.min(STATE.focusIndex + 1, photos.length)} / ${photos.length}`;
+                if (STATE.catFocusIndex >= 0 && catFrames[STATE.catFocusIndex]) {
+                    nav.classList.add('visible');
+                    counter.textContent = `猫 ${catFrames[STATE.catFocusIndex].catPhotoIndex + 1}/${CONFIG.customMedia.catPhotos.length}`;
+                } else {
+                    nav.classList.toggle('visible', STATE.mode === 'FOCUS' && photos.length > 0);
+                    counter.textContent = `${Math.min(STATE.focusIndex + 1, Math.max(photos.length, 1))} / ${photos.length}`;
+                }
             }
             const gBtn = document.getElementById('btn-gesture');
             if (gBtn) {
@@ -2584,6 +2883,7 @@
                     if (document.getElementById('gift-card')?.classList.contains('open')) closeGiftCard();
                     else if (document.getElementById('wish-modal')?.classList.contains('open')) closeWishModal();
                     else if (document.getElementById('share-modal')?.classList.contains('open')) closeShareModal();
+                    else if (STATE.catFocusIndex >= 0) setCatFocus(-1);
                     else if (STATE.tourEnabled) toggleTour();
                     else if (STATE.mode !== 'TREE') setMode('TREE');
                 } else if (e.key === 'ArrowRight' || e.key === ' ') { if (e.key === ' ') e.preventDefault(); cyclePhoto(1); }
@@ -2598,8 +2898,9 @@
                     pointerNDC.y = -(e.clientY / window.innerHeight) * 2 + 1;
                     raycaster.setFromCamera(pointerNDC, camera);
                     const pHits = raycaster.intersectObjects(photoMeshGroup.children, true);
+                    const cHits = STATE.catsFloating ? raycaster.intersectObjects(catSkyGroup.children, true) : [];
                     const gHits = STATE.mode === 'TREE' ? raycaster.intersectObjects(giftBoxGroup.children, true) : [];
-                    dom.style.cursor = (pHits.length || gHits.length) ? 'pointer' : 'grab';
+                    dom.style.cursor = (pHits.length || cHits.length || gHits.length) ? 'pointer' : 'grab';
                 });
             }
             dom.addEventListener('pointerdown', (e) => { pointerDownPos.x = e.clientX; pointerDownPos.y = e.clientY; pointerDownPos.active = true; });
@@ -2612,13 +2913,27 @@
                 pointerNDC.y = -(e.clientY / window.innerHeight) * 2 + 1;
                 raycaster.setFromCamera(pointerNDC, camera);
 
+                // 优先：点中树上人物照片
                 const pHits = raycaster.intersectObjects(photoMeshGroup.children, true);
-                if (pHits.length) {
+                if (pHits.length && STATE.catFocusIndex < 0) {
                     const idx = pHits[0].object.userData?.photoIndex;
                     if (typeof idx === 'number') { lastBlankTapTime = 0; closeGiftCard(); setMode('FOCUS', idx); }
                     return;
                 }
-                if (STATE.mode === 'TREE') {
+                // 其次：点中夜空飘浮猫猫照片
+                if (STATE.catsFloating) {
+                    const cHits = raycaster.intersectObjects(catSkyGroup.children, true);
+                    if (cHits.length) {
+                        const cIdx = cHits[0].object.userData?.catInstanceIndex;
+                        if (typeof cIdx === 'number') {
+                            lastBlankTapTime = 0;
+                            setCatFocus(cIdx === STATE.catFocusIndex ? -1 : cIdx);
+                        }
+                        return;
+                    }
+                }
+                // 再次：点中树底丝带礼盒
+                if (STATE.mode === 'TREE' && STATE.catFocusIndex < 0) {
                     const gHits = raycaster.intersectObjects(giftBoxGroup.children, true);
                     if (gHits.length) {
                         const gIdx = gHits[0].object.userData?.giftIndex;
@@ -2627,18 +2942,20 @@
                     }
                 }
 
-                // 未命中照片与礼盒：单击放一朵星芒烟花；300ms 内双击切换控制栏显隐
+                // 未命中任何挂件：单击放烟花 + 飘起软萌猫猫；300ms 内双击切换控制栏显隐
                 const now = performance.now();
                 if (now - lastBlankTapTime < 300) {
                     lastBlankTapTime = 0; toggleControls();
                 } else {
                     lastBlankTapTime = now;
                     if (document.getElementById('gift-card')?.classList.contains('open')) closeGiftCard();
+                    else if (STATE.catFocusIndex >= 0) setCatFocus(-1);
                     else if (STATE.mode === 'FOCUS') setMode('TREE');
                     else {
                         _rayOrigin.copy(raycaster.ray.origin);
                         _spawnPos.copy(_rayOrigin).addScaledVector(raycaster.ray.direction, 38);
                         spawnFirework(_spawnPos);
+                        summonCats(_spawnPos);
                     }
                 }
             });
@@ -2717,10 +3034,10 @@
 
             const isNarrow = camera.aspect < 0.85;
             const effFocusDist = isNarrow ? CONFIG.photo.focusDistance * 1.15 : CONFIG.photo.focusDistance;
-            const focusScaleMult = isNarrow ? CONFIG.photo.focusScale * Math.max(0.56, Math.min(0.88, camera.aspect * 1.12)) : CONFIG.photo.focusScale;
-            if (mode === 'FOCUS' && STATE.focusTarget) {
+            if ((mode === 'FOCUS' && STATE.focusTarget) || STATE.catFocusIndex >= 0) {
                 camera.getWorldDirection(_camDir);
-                _focusLocalPos.copy(camera.position).addScaledVector(_camDir, effFocusDist);
+                _catFocusWorldPos.copy(camera.position).addScaledVector(_camDir, effFocusDist);
+                _focusLocalPos.copy(_catFocusWorldPos);
                 _invMainMatrix.copy(mainGroup.matrixWorld).invert();
                 _focusLocalPos.applyMatrix4(_invMainMatrix);
             }
@@ -2787,15 +3104,61 @@
             }
 
             for (const entry of photos) {
-                const mesh = entry.mesh, isFocused = (mode === 'FOCUS' && mesh === STATE.focusTarget);
+                const mesh = entry.mesh, isFocused = (mode === 'FOCUS' && mesh === STATE.focusTarget && STATE.catFocusIndex < 0);
                 if (!STATE.introStarted) { mesh.scale.setScalar(0.001); continue; }
                 _targetPos.copy(isFocused ? _focusLocalPos : (mode === 'TREE' ? entry.posTree : entry.posScatter));
                 mesh.position.lerp(_targetPos, dampAlpha(isFocused ? 5.5 : 2.2, dt));
-                if (isFocused) mesh.lookAt(camera.position);
-                else if (mode === 'SCATTER') { mesh.rotation.x += entry.spinSpeed.x * dt; mesh.rotation.y += entry.spinSpeed.y * dt; mesh.rotation.z += entry.spinSpeed.z * dt; }
-                else if (mode === 'TREE') { mesh.rotation.x += (0 - mesh.rotation.x) * rotResetAlpha; mesh.rotation.z += (0 - mesh.rotation.z) * rotResetAlpha; mesh.rotation.y += 0.32 * dt; }
-                _targetScale.setScalar(mode === 'SCATTER' ? entry.baseScale * 2.3 : mode === 'FOCUS' ? (isFocused ? focusScaleMult : entry.baseScale * 0.72) : entry.baseScale);
+                if (isFocused) {
+                    mesh.lookAt(camera.position);
+                } else if (mode === 'SCATTER') {
+                    mesh.rotation.x += entry.spinSpeed.x * dt;
+                    mesh.rotation.y += entry.spinSpeed.y * dt;
+                    mesh.rotation.z += entry.spinSpeed.z * dt;
+                } else if (mode === 'TREE') {
+                    // 外向自然朝向树体外侧并随树优雅公转，叠加轻微呼吸摇曳
+                    mesh.rotation.x += (0 - mesh.rotation.x) * rotResetAlpha;
+                    mesh.rotation.z += (Math.sin(elapsed * 1.35 + entry.swayPhase) * 0.045 - mesh.rotation.z) * dampAlpha(2.5, dt);
+                    mesh.rotation.y += (entry.outwardRotY - mesh.rotation.y) * dampAlpha(2.8, dt);
+                }
+                const fitFocusScale = computeFitFocusScale(entry.outerH, entry.outerW, effFocusDist);
+                const s = mode === 'SCATTER' ? entry.baseScale * 1.85
+                    : mode === 'FOCUS' ? (isFocused ? fitFocusScale : entry.baseScale * 0.65)
+                    : (STATE.catFocusIndex >= 0 ? entry.baseScale * 0.72 : entry.baseScale);
+                _targetScale.setScalar(s);
                 mesh.scale.lerp(_targetScale, scaleAlpha);
+            }
+
+            // 更新夜空飘浮猫猫相框（独立在 scene 世界空间中，点击可放大居中）
+            if (STATE.catsFloating && catFrames.length) {
+                for (let i = 0; i < catFrames.length; i++) {
+                    const cf = catFrames[i];
+                    const isCatFocused = (STATE.catFocusIndex === i);
+                    cf.mesh.visible = true;
+
+                    if (isCatFocused) {
+                        cf.mesh.position.lerp(_catFocusWorldPos, dampAlpha(6.0, dt));
+                        cf.mesh.lookAt(camera.position);
+                        const catFit = computeFitFocusScale(cf.outerH, cf.outerW, effFocusDist);
+                        _targetScale.setScalar(catFit);
+                        cf.mesh.scale.lerp(_targetScale, dampAlpha(5.2, dt));
+                    } else {
+                        cf.y -= cf.speed * dt;
+                        if (cf.y < -20) resetCatToTop(cf, false);
+                        cf.pos.set(
+                            cf.baseX + Math.sin(elapsed * cf.swayFreq + cf.phase) * cf.swayAmp,
+                            cf.y,
+                            cf.z
+                        );
+                        cf.mesh.position.lerp(cf.pos, dampAlpha(4.0, dt));
+                        cf.mesh.lookAt(camera.position);
+                        cf.mesh.rotateZ(Math.sin(elapsed * cf.swayFreq * 1.15 + cf.phase) * cf.tiltAmp);
+                        const bgScale = (STATE.catFocusIndex >= 0 || mode === 'FOCUS')
+                            ? cf.baseScale * 0.55
+                            : cf.baseScale;
+                        _targetScale.setScalar(bgScale);
+                        cf.mesh.scale.lerp(_targetScale, dampAlpha(4.2, dt));
+                    }
+                }
             }
 
             composer.render();
